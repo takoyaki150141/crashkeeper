@@ -65,6 +65,27 @@ issue内のlaxadeRの分析によると、Sableの`level.clip`はサブレベル
 - `required = false` にしている。クラッシュ耐性MODが原因で起動に失敗するのを避けるため(ターゲット変更時は警告ログが出る)
 - pythongirl325の修正(座標変換)はSableCompanion依存が要るため採用していない
 
+## 片側だけの導入（サーバーのみ / クライアントのみ）
+
+NeoForge 1.20.5以降（1.21.1含む）は接続互換性の仕組みが変わり、**MODリストの一致確認は廃止されている**。接続の成否はネットワークチャネル（ペイロード）のネゴシエーションのみで決まる。
+
+ソース確認済みの根拠（NeoForge / FML 1.21.1）:
+
+- FML 4.0.45の `IModInfo` には `DisplayTest` が存在しない（Forge 1.20.1時代の `displayTest` は廃止済み）
+- `NetworkRegistry`（NeoForge 1.21.1）: 接続判定は `NetworkComponentNegotiator.negotiate` によるペイロード比較のみ。MODの有無・バージョンは見ない
+- crashkeeperはペイロードを1つも登録しないため、どの組み合わせでもネゴシエーションに影響しない
+- vanillaクライアント → NeoForgeサーバーも `initializeOtherConnection` で成功する（サーバー側に必須チャネルがなければ）
+- SERVER設定の同期（`ConfigSync.receiveSyncedConfig`）: クライアントに当該MODの設定が未登録なら `Optional.ifPresent` で黙ってスキップされる。クライアント未導入でも落ちない
+
+よって実装変更は不要。**サーバーのみの導入でプレイヤーはMOD不要**、クライアントのみの導入では統合サーバー（シングルプレイ）で有効で、MODなしサーバーへの接続もできる（その場合サーバー側では何もしない）。
+
+クライアントのみ導入時の動作メモ:
+
+- `MinecraftServerMixin` は統合サーバーにも適用される
+- `LevelMixin` の個別握りは `isClientSide` でクライアントレベルをスキップする（設計どおり）
+- `EntityMixin` / `AbstractIllagerMixin` のnullガードはクライアント側にも適用されるが、null時のfalse返しは無害
+- リモートサーバーへ接続した場合、SERVER設定はデフォルト値（`loadDefaultServerConfigs`）で動く。config参照は防御付きなので未ロードでもクラッシュしない
+
 ## テスト
 
 ### 動作テスト(test_crashkeeper.ps1)
