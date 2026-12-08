@@ -1,0 +1,88 @@
+# CrashKeeper 設計メモ
+
+サーバーtick中の例外を握り潰して続行するMODの設計と、動作テストの記録。NeoForge 1.21.1(21.1.268)、Minecraft 1.21.1、Java 21。
+
+## 設計方針
+
+本番サーバー(120MOD)で起きているのは、原因MODのnull系例外による鯖落ち。Paperサーバーと同じ「例外をログに残してtickを続行」の挙動を、Mixinでvanillaサーバーに追加する。
+
+- 握り潰しは例外(try-catch)で処理する。無限ループ型のフリーズは握れないため、StorageDrawers #1297のように既知のフリーズは別途ピンポイント修正する。
+- 動的無効化(原因MODだけ止める)はFMLの制約上不可能なので、クラッシュ自体を握る方針にした。
+- 握った例外は統計に記録し、`/crashkeeper status`で確認できる。原因MODの特定は通常どおりログで行う。
+
+## 防衛線構造
+
+例外を握る箇所は2層。内側ほど粒度が細かく、外側ほど範囲が広い。
+
+### 第1層: 個別握り
+
+壊れた1単位のtickだけを飛ばし、ほかの処理は続行する。
+
+| Mixin | 対象 | 握る範囲 |
+|---|---|---|
+| `LevelMixin` | `Level#guardEntityTick` 内の `Consumer.accept` | 該当エンティティの1tick |
+| `LevelMixin` | `Level#tickBlockEntities` 内の `TickingBlockEntity.tick` | 該当ブロックエンティティの1tick |
+| `MinecraftServerMixin` | `tickChildren` 内の `ServerLevel.tick` | 該当ディメンションの1tick |
+| `MinecraftServerMixin` | `tickChildren` 内の `ServerConnectionListener.tick`、`PlayerList.tick` | ネットワーク・プレイヤー処理の1tick |
+
+クライアント側(`isClientSide == true`)は握らない。クライアントは握るべきバグが違うため。
+
+### 第2層: 最後の防衛線
+
+`MinecraftServerMixin` が `runServer` 内の `tickServer` 呼び出し全体をwrapする。第1層の個別スイッチをOFFにして投げ直された例外(`SwallowLogger.Disabled`)以外の、`ServerTickEvent`・オートセーブ等を含むtick全体の例外を握る。
+
+### 安全弁
+
+同一tickでの握りを `maxSwallowsPerTick`(既定3)に制限する。超えたら`RuntimeException`で投げ直して通常どおりクラッシュさせる。サーバーが壊れたまま握り続けて、無限ループ的にtickが空回りするのを防ぐため。
+
+### 統計とスロットル
+
+`SwallowLogger` が例外の署名(クラス+スタック上位3フレーム)ごとに回数と初回/最終時刻を記録する。同一署名のログは `logThrottleSeconds`(既定60秒)だけ抑制し、抑制中はDEBUGレベルで出す。`CrashKeeperConfig` が未ロードの段階でも既定値で動作するよう、config参照は防御付き(`bool`/`intOf`)にしている。
+
+## ピンポイント修正
+
+握り潰しだけでは「毎tick例外が出てログが流れる」状態になる既知バグは、原因箇所を修正する。configで個別に無効化できる。
+
+### `isAlliedTo` null NPE(MinecraftForge #7853)
+
+`Entity#isAlliedTo(Entity)` は引数を即座に`getTeam()`でdereferenceするため、nullを渡すとNPEになる。復讐ターゲット(`lastHurtByMob`)やターゲットを他MODがnullにした場合、`HurtByTargetGoal#alertOthers` 内の `mob.isAlliedTo(null)` でクラッシュする。
+
+vanilla内にも同型のnull渡しは複数ある(`ZombifiedPiglin` の `isAlliedTo(getTarget())` など)。呼び出し元を1個ずつ塞ぐ方式は取りこぼすため、**メソッド自体にnullガードを入れて「nullは同盟関係なし(false)」とする**方式にした。
+
+- `EntityMixin`: `Entity#isAlliedTo(Entity)` にHEAD注入、nullならfalse
+- `AbstractIllagerMixin`: `AbstractIllager#isAlliedTo` はsuper呼び出し後に `other.getType()` をdereferenceするため、Entity側のガードだけではピリジャー系が漏れる。こちらにも同様のガードを入れる
+
+`TamableAnimal`(owner比較はnull-safe)と`Evoker`(自前でnullチェック済み)は対応不要をvanillaソースで確認済み。
+
+### StorageDrawers #1297(Sable互換のフリーズ)
+
+StorageDrawersの `WorldUtils.rayTraceEyes`(本体とChameleonの2クラスに同名実装)は、レイの長さを「プレイヤーの目からターゲットブロック中心までの距離+1」で決める。Sable(動的サブレベル)上のドロワーでは`blockPos`がサブレベルのローカル座標なのに`eyePos`は親ワールド座標のため、距離が数百ブロックに膨らむ。異常に長いレイキャストがフリーズの原因で、Lithium併用時はwatchdogにkillされる。
+
+issue内のlaxadeRの分析によると、Sableの`level.clip`はサブレベル対応済みで、レイを現実的な長さにするだけで正しくヒットする。プレイヤーが操作できるブロックはreach(約5ブロック)以内であるため、**距離を10にclampする**だけで、正常ケース(距離10未満)は完全にno-op、異常ケースだけ防げる。
+
+- `WorldUtilsMixin`: `targets`に本体とChameleonの2クラスを指定し、`Vec3.distanceTo` の返値をclamp
+- `crashkeeper.storagedrawers.mixins.json` を別configにして、`neoforge.mods.toml` の `[[mixins]]` で `requiredMods = ["storagedrawers"]` を指定。StorageDrawers導入環境でのみ適用される
+- `required = false` にしている。クラッシュ耐性MODが原因で起動に失敗するのを避けるため(ターゲット変更時は警告ログが出る)
+- pythongirl325の修正(座標変換)はSableCompanion依存が要るため採用していない
+
+## テスト
+
+### 動作テスト(test_crashkeeper.ps1)
+
+`gradlew runServer` をRCON付きで起動し、RCON経由でコマンドを送る。stdinからrunServerのjavaプロセスへパイプを渡す方法はGradle経由では届かなかった。RCONのパケットはvanillaの`RconClient`が1回の`read()`で10バイト未満を検知すると接続を切るため、1パケットを1回のWriteで送る必要がある。
+
+手順: eula準備 → server.propertiesにRCON設定 → 起動 → `Done`待ち → RCONで`status`/`testcrash`/`status`/`stop` → ログ検証。
+
+### 結果(2026-12-09)
+
+- mixin適用: `EntityMixin`、`LevelMixin`、`AbstractIllagerMixin`、`MinecraftServerMixin` がdebug.logで「Mixing」を確認
+- `crashkeeper status` → `有効:yes / 処理tick:28 / 握りつぶし合計:0`
+- `crashkeeper testcrash` → 次tickの`ServerTickEvent.Post`で意図的NPE
+- 最後の防衛線(`wrapTickServer`)で握り潰し → `[CrashKeeper] サーバーtick全体 の例外を握って続行します(この原因は合計1回目)`
+- `crashkeeper status` → `握りつぶし合計:1`、recentに記録
+- サーバーは生き続け、`stop`で正常終了
+
+### 未実施
+
+- 本番環境相当での検証。refmapは生成していないが、NeoForge 1.20.5以降は実行時もMojmap名のためターゲット文字列は一致する。本番サーバーへ投入した際にmixin適用ログ(debug.logの「Mixing」行)で確認する。
+- StorageDrawers+Sable環境でのフリーズ再現テスト。本番サーバーでSable上のドロワー破壊を試す。

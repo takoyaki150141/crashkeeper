@@ -1,0 +1,32 @@
+modLoader="javafml"
+loaderVersion="${loader_version_range}"
+license="${mod_license}"
+
+[[mods]]
+modId="${mod_id}"
+version="${mod_version}"
+displayName="${mod_name}"
+authors="${mod_authors}"
+description='''サーバーtick中に発生した例外を握り潰してログだけ残し、サーバーを落とさず続行する。
+原因MODのNPEでも鯖落ちを防ぐ、サーバー向けクラッシュ耐性MOD。'''
+
+[[mixins]]
+config = "crashkeeper.mixins.json"
+
+[[mixins]]
+config = "crashkeeper.storagedrawers.mixins.json"
+requiredMods = ["storagedrawers"]
+
+[[dependencies.${mod_id}]]
+    modId="neoforge"
+    type="required"
+    versionRange="${neo_version_range}"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.${mod_id}]]
+    modId="minecraft"
+    type="required"
+    versionRange="${minecraft_version_range}"
+    ordering="NONE"
+    side="BOTH"
