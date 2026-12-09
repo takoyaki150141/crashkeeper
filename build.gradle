@@ -20,14 +20,25 @@ runs {
         jvmArgument '-Dfile.encoding=UTF-8'
         jvmArgument '-Dstdout.encoding=UTF-8'
         jvmArgument '-Dstderr.encoding=UTF-8'
-        modSource project.sourceSets.main
     }
     client {
         systemProperty 'forge.enabledGameTestNamespaces', project.mod_id
+        // 片側導入テスト用: -PclientNoMod でMODなしクライアント（vanilla+NeoForgeのみ）になる
+        if (!project.hasProperty('clientNoMod')) {
+            modSource project.sourceSets.main
+        }
+        // 片側導入テスト用: -PquickPlay で起動後に localhost:25565 へ自動接続
+        if (project.hasProperty('quickPlay')) {
+            arguments.addAll '--quickPlayServer', 'localhost:25565'
+        }
     }
     server {
         systemProperty 'forge.enabledGameTestNamespaces', project.mod_id
         argument '--nogui'
+        // 片側導入テスト用: -PserverNoMod でMODなしサーバーになる
+        if (!project.hasProperty('serverNoMod')) {
+            modSource project.sourceSets.main
+        }
     }
 }
 

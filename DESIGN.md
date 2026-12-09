@@ -86,6 +86,17 @@ NeoForge 1.20.5以降（1.21.1含む）は接続互換性の仕組みが変わ�
 - `EntityMixin` / `AbstractIllagerMixin` のnullガードはクライアント側にも適用されるが、null時のfalse返しは無害
 - リモートサーバーへ接続した場合、SERVER設定はデフォルト値（`loadDefaultServerConfigs`）で動く。config参照は防御付きなので未ロードでもクラッシュしない
 
+### 実クライアントでの接続テスト（未実施）
+
+実クライアント（GUI）での片側導入テストは未実施。理由は環境制約。開発用 `runClient` はLWJGLがモニターを要求するため、モニターのない非対話セッション（タスクスケジューラ経由の切断RDPセッションを含む）では `glfwGetPrimaryMonitor failed` で起動直後に落ちる。
+
+手順とツールは整備済み（`test_singleside.ps1`、build.gradleの `-PclientNoMod` / `-PserverNoMod` / `-PquickPlay`）。実行する人がRDPまたはコンソールでログインした状態（画面のあるセッション）で実行すれば、クライアントは `--quickPlayServer localhost:25565` で自動接続し、サーバー側ログの `logged in with entity id` とRCONの `list` で接続成立を確認できる。
+
+- `ServerWithMod` モード: MODありサーバー + MODなしクライアント（`-PclientNoMod`）
+- `ClientWithMod` モード: MODなしサーバー + MODありクライアント（`-PserverNoMod`）
+
+接続の根拠は前述のソース確認（ネゴシエーションはペイロードのみ比較、crashkeeperはペイロード0）のとおり。
+
 ## テスト
 
 ### 動作テスト(test_crashkeeper.ps1)
@@ -93,6 +104,12 @@ NeoForge 1.20.5以降（1.21.1含む）は接続互換性の仕組みが変わ�
 `gradlew runServer` をRCON付きで起動し、RCON経由でコマンドを送る。stdinからrunServerのjavaプロセスへパイプを渡す方法はGradle経由では届かなかった。RCONのパケットはvanillaの`RconClient`が1回の`read()`で10バイト未満を検知すると接続を切るため、1パケットを1回のWriteで送る必要がある。
 
 手順: eula準備 → server.propertiesにRCON設定 → 起動 → `Done`待ち → RCONで`status`/`testcrash`/`status`/`stop` → ログ検証。
+
+### 片側導入テスト(test_singleside.ps1)
+
+サーバーとクライアントのどちらか片側だけにcrashkeeperを載せた状態で、もう片方を起動して接続が成立するかを確認する。`-Mode ServerWithMod`（サーバーのみ導入）/ `-Mode ClientWithMod`（クライアントのみ導入）で切り替える。クライアントのMOD除外は `-PclientNoMod`、サーバーのMOD除外は `-PserverNoMod`、起動後の自動接続は `-PquickPlay`（`--quickPlayServer localhost:25565`）で行う。自動接続の成否はサーバー側ログの `logged in with entity id` とRCONの `list` で判定する。
+
+注意: クライアントはLWJGLのモニター取得が必要なため、モニターのないセッションからは起動できない（`glfwGetPrimaryMonitor failed` で即死する）。画面のあるセッションで実行すること。
 
 ### 結果(2026-12-09)
 
