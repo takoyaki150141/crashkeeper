@@ -42,6 +42,18 @@ public final class CrashKeeperConfig {
             BUILDER.comment("StorageDrawersのレイキャスト距離を上限にclampする（#1297: Sableのサブレベル上のドロワーでレイが異常に長くなりフリーズする問題。StorageDrawers導入時のみ有効）")
                     .define("fixStorageDrawersRay", true);
 
+    public static final ModConfigSpec.BooleanValue PACKET_SIZE_RELAX =
+            BUILDER.comment("パケットサイズ上限を緩和する（falseでvanillaの上限のまま。巨大な同期データによる「DecoderException / Payload may not be larger than」切断を防ぐ）")
+                    .define("packetSizeRelax", true);
+
+    public static final ModConfigSpec.IntValue MAX_UNCOMPRESSED_PACKET_SIZE =
+            BUILDER.comment("パケット展開後サイズの上限（バイト）。vanillaは8388608（8MB）。下限はvanilla値に固定")
+                    .defineInRange("maxUncompressedPacketSize", 33554432, 8388608, 268435456);
+
+    public static final ModConfigSpec.IntValue MAX_CUSTOM_PAYLOAD_SIZE =
+            BUILDER.comment("未登録カスタムペイロードの上限（バイト）。vanillaは受信32767（32KB）・送信1048576（1MB）。下限はvanilla値に固定")
+                    .defineInRange("maxCustomPayloadSize", 1048576, 32767, 268435455);
+
     public static final ModConfigSpec SPEC = BUILDER.build();
 
     private CrashKeeperConfig() {

@@ -9,6 +9,7 @@ Paper サーバーと同じく「例外をログに残してtickを続行」す�
 - 原因不明の `NullPointerException` などによる鯖落ち（どのMODが原因でも効く）
 - 壊れたエンティティ・ブロックエンティティによる毎tickクラッシュ（該当エンティティのtickだけを飛ばして続行）
 - パケット処理・プレイヤー処理の例外による鯖落ち
+- 巨大な同期データによる接続切断（`DecoderException` / `Payload may not be larger than N bytes`）
 
 握った例外はログに残るので、原因MODの特定は通常どおり可能です。
 
@@ -18,6 +19,20 @@ Paper サーバーと同じく「例外をログに残してtickを続行」す�
 |---|---|---|
 | `isAlliedTo` null NPE | 他MODがモブの復讐ターゲットやターゲットをnullにしたとき、`Entity#isAlliedTo(null)` がNPEでクラッシュする問題（MinecraftForge #7853）。vanilla内の同型のnull渡し（`ZombifiedPiglin` など）も含め、`Entity` と `AbstractIllager` のメソッド自体にnullガードを入れて全呼び出し元を一括で救済する | `fixVanillaNpe` |
 | StorageDrawersレイキャストフリーズ | Sable（動的サブレベル）導入環境で、サブレベル上のドロワーを壊すとレイキャストの距離計算が爆発しフリーズする問題（StorageDrawers #1297、Lithium併用時はwatchdogにkill）。距離をプレイヤーreach相当の上限にclampして防ぐ。StorageDrawers導入時のみ適用 | `fixStorageDrawersRay` |
+
+## パケットサイズ上限の緩和
+
+巨大な同期データでプレイヤーが切断される問題を、vanillaのパケットサイズ上限を緩和して防ぎます。サーバー側だけで動き、プレイヤーの導入は不要です。
+
+| 対象 | vanillaの上限 | 緩和後の既定値 |
+|---|---|---|
+| パケット展開後サイズ（送受信） | 8MB | 32MB |
+| 未登録カスタムペイロード（サーバー受信） | 32KB | 1MB |
+
+- **展開後サイズ（`DecoderException: Badly compressed packet`）**: 圧縮後は小さいのに展開すると8MBを超えるようなデータ（大量の同期データなど）で、サーバーへの受信時とサーバーからの送信時に切断される問題
+- **未登録ペイロード（`Payload may not be larger than N bytes`）**: 片側にしか入っていないMODが送る大きなデータで、サーバー受信時に切断される問題
+
+上限はvanilla値より小さくできません（設定をいくら下げてもvanilla値が下限）。ペイロードは読み捨てられるだけで、大きくしても処理内容はvanillaのままです。
 
 ## 動作環境
 
@@ -36,15 +51,6 @@ Paper サーバーと同じく「例外をログに残してtickを続行」す�
 - **サーバーのみ導入**： プレイヤーは導入不要。vanillaクライアントでも接続できます（NeoForge 1.20.5以降は接続互換性がネットワークチャネルの一致のみで判定され、このMODはチャネルを1つも登録しないため）
 - **クライアントのみ導入**： シングルプレイ・統合サーバーで有効。MODを入れていないサーバーにも接続できます（その場合サーバー側では無効）
 
-## コマンド
-
-`/crashkeeper`（OPレベル2以上）
-
-| サブコマンド | 内容 |
-|---|---|
-| `status` | 処理tick数・握り潰し合計回数・原因別の統計・直近の記録を表示 |
-| `testcrash` | 次のtickで意図的なNullPointerExceptionを投げ、握り潰されることを確認する動作テスト |
-
 ## 設定
 
 `config/crashkeeper-server.toml`
@@ -60,6 +66,9 @@ Paper サーバーと同じく「例外をログに残してtickを続行」す�
 | `logThrottleSeconds` | `60` | 同一原因のログをこの秒数だけ抑制（抑制中はDEBUGレベル） |
 | `fixVanillaNpe` | `true` | vanilla由来の既知NPEのピンポイント修正（`isAlliedTo` null系） |
 | `fixStorageDrawersRay` | `true` | StorageDrawersのレイキャスト距離clamp（#1297）。StorageDrawers導入時のみ有効 |
+| `packetSizeRelax` | `true` | パケットサイズ上限の緩和。`false` でvanillaの上限のまま |
+| `maxUncompressedPacketSize` | `33554432` | パケット展開後サイズの上限（バイト）。vanillaは8388608（8MB） |
+| `maxCustomPayloadSize` | `1048576` | 未登録カスタムペイロードの上限（バイト）。vanillaは受信32767（32KB） |
 
 ## 仕組み
 

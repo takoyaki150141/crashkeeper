@@ -65,6 +65,36 @@ issue内のlaxadeRの分析によると、Sableの`level.clip`はサブレベル
 - `required = false` にしている。クラッシュ耐性MODが原因で起動に失敗するのを避けるため(ターゲット変更時は警告ログが出る)
 - pythongirl325の修正(座標変換)はSableCompanion依存が要るため採用していない
 
+## パケットサイズ上限の緩和
+
+巨大な同期データでプレイヤーが切断される問題の対策。Connectivity等が解決している接続問題のうち、サーバー側だけで完結する部分を実装した。例外の握り潰しとは違い、切断そのものを起こさないのが目的。
+
+### vanillaの上限(1.21.1)
+
+NeoForge 21.1.268のdecompileソースで確認済み:
+
+| 箇所 | 上限 | 発生する例外 |
+|---|---|---|
+| `CompressionDecoder.decode`(受信側・展開後サイズ) | 8388608(8MB) | `DecoderException: Badly compressed packet` |
+| `CompressionEncoder.encode`(送信側・展開後サイズ) | 8388608(8MB) | `IllegalArgumentException: Packet too big` |
+| `ServerboundCustomPayloadPacket`(サーバー受信の未登録ペイロード) | 32767(32KB) | `IllegalArgumentException: Payload may not be larger than N bytes` |
+| `ClientboundCustomPayloadPacket`(クライアント受信の未登録ペイロード) | 1048576(1MB) | 同上(チェックはクライアント側で走る) |
+
+いずれもNettyパイプライン上の例外で、`Connection.exceptionCaught` がそのプレイヤーの接続を切る。サーバー全体は落ちないが、該当プレイヤーは `Internal Exception: ...` で切断される。展開後サイズの超過は「圧縮後は小さいのに展開すると8MBを超える」データ(大量の同期データなど)で起きる。
+
+### 実装
+
+- `CompressionDecoderMixin` / `CompressionEncoderMixin`: `decode` / `encode` 内の定数 `8388608` を `@ModifyConstant` でconfig値化。`PacketLimits.uncompressedLimit` がvanilla値とのmaxを取るため、configで下げてもvanilla値を下回らない
+- `DiscardedPayloadMixin`: 未登録ペイロードのフォールバック `DiscardedPayload.codec(id, maxSize)` を `@WrapMethod` で丸ごとラップし、`maxSize` をconfig値とのmaxに差し替える。このメソッドはデコード時に都度呼ばれるためconfigの変更が即反映される。lambdaの内部定数を書き換える方式(lambda番号に依存)を避けられる点でも、この場所を選んだ。Serverbound/Clientbound・PLAY/CONFIGの4呼び出し元を一括で扱える
+- config値は `PacketLimits` から防御付きで読む。Nettyスレッドから呼ばれるため、未ロード時は既定値で動く(`SwallowLogger` と同じパターン)
+
+### 対象外・限定事項
+
+- `Varint21FrameDecoder` の3バイトvarint制限(フレーム長が約2MB圧縮後まで)は対象外。フレームデコーダは両側にあり、クライアント側はサーバーから変えられないため、サーバー側だけ緩和しても効果がない
+- クライアント受信方向の未登録ペイロード1MB上限はクライアント側のチェックで、サーバー単独導入では緩和できない。NeoForge同士の接続では `GenericPacketSplitter` が大きなペイロードを自動分割するため、通常はこの上限に当たらない
+- クライアント側の展開後サイズチェックは無効(`ClientHandshakePacketListenerImpl` が `setupCompression(threshold, false)` を呼び、`CompressionDecoder` は `validateDecompressed == true` のときしか上限チェックをしない。サーバー側は `true`)。そのため送信方向の緩和はvanillaクライアントでも受け入れられる
+- NeoForgeの送信前ログ(`CompressionEncoder` 冒頭のデバッグ出力)はvanillaの定数で判定されるが、ログだけなので挙動に影響しない
+
 ## 片側だけの導入（サーバーのみ / クライアントのみ）
 
 NeoForge 1.20.5以降（1.21.1含む）は接続互換性の仕組みが変わり、**MODリストの一致確認は廃止されている**。接続の成否はネットワークチャネル（ペイロード）のネゴシエーションのみで決まる。
@@ -111,6 +141,14 @@ NeoForge 1.20.5以降（1.21.1含む）は接続互換性の仕組みが変わ�
 
 注意: クライアントはLWJGLのモニター取得が必要なため、モニターのないセッションからは起動できない（`glfwGetPrimaryMonitor failed` で即死する）。画面のあるセッションで実行すること。
 
+### パケット上限緩和テスト(test_packet_mixins.ps1)
+
+ネットワーク系のクラスは使われるまでロードされないため、RCONだけの起動テストでは`CompressionDecoder` / `CompressionEncoder` / `DiscardedPayload` のmixin適用を確認できない。このテストは生ソケットでゲームプロトコルのログインまで進めて、クラスロードを発生させる。GUIクライアントは不要。
+
+手順: サーバー起動（online-mode=false） → 生ソケットでHandshake+LoginStart送信 → サーバーのcustom queryに応答 → login success受領 → login acknowledged送信（CONFIGフェーズへ切替） → 未知チャネルの40KBペイロード送信 → 小さなペイロード送信（生存確認） → RCONでstop。
+
+`DiscardedPayload` は未知ペイロードのフォールバックデコード時に初めてロードされる（lambdaの内部で参照されているだけではロードしない）。そのため40KBの未知ペイロード送信は、クラスロードのトリガーと機能確認（上限緩和が実際に効くか）を兼ねる。受信側の`CompressionDecoder`はサイズマーカー0のフレームを長さ無制限で無圧縮として受け付けるため、40KBの送信も無圧縮フレームで行える。
+
 ### 結果(2026-12-09)
 
 - mixin適用: `EntityMixin`、`LevelMixin`、`AbstractIllagerMixin`、`MinecraftServerMixin` がdebug.logで「Mixing」を確認
@@ -120,7 +158,14 @@ NeoForge 1.20.5以降（1.21.1含む）は接続互換性の仕組みが変わ�
 - `crashkeeper status` → `握りつぶし合計:1`、recentに記録
 - サーバーは生き続け、`stop`で正常終了
 
+パケット上限緩和（test_packet_mixins.ps1）:
+
+- 新規3mixin（`CompressionDecoderMixin` / `CompressionEncoderMixin` / `DiscardedPayloadMixin`）の「Mixing」行をdebug.logで確認。CompressionDecoder/Encoderは圧縮有効化（set compression）の処理時に、DiscardedPayloadは未知ペイロード受信時に適用された
+- 未知チャネルの40KBペイロードを送信 → 切断されず読み捨てられた。「Payload may not be larger」のログは出ていない（vanillaの上限32767バイトならここで切断する）。上限緩和が実際に効いている
+- config3項目の追加により既存configの自動修正（`crashkeeper-server.toml is not correct. Correcting`）が走るが、これは正常な修正動作
+
 ### 未実施
 
 - 本番環境相当での検証。refmapは生成していないが、NeoForge 1.20.5以降は実行時もMojmap名のためターゲット文字列は一致する。本番サーバーへ投入した際にmixin適用ログ(debug.logの「Mixing」行)で確認する。
 - StorageDrawers+Sable環境でのフリーズ再現テスト。本番サーバーでSable上のドロワー破壊を試す。
+- 展開後サイズ上限（8MB→config値）を実パケットでの動作確認。定数置換の適用（Mixing行）は確認済み。8MB超の圧縮パケットを実際に送るテストは未実施。
