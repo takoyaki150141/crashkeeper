@@ -35,9 +35,22 @@
 
 同一tickでの握りを `maxSwallowsPerTick`(既定3)に制限する。超えたら`RuntimeException`で投げ直して通常どおりクラッシュさせる。サーバーが壊れたまま握り続けて、無限ループ的にtickが空回りするのを防ぐため。
 
+### 汎用隔離（1か所の失敗で残りを止めない）
+
+既知の不具合へのピンポイント修正とは別に、mod由来の未知の例外でも被害を最小限にするため、tick内の処理を細かい単位で隔離する。
+
+- `ServerLevelMixin`: `ServerLevel.tick` 内のチャンク処理、レイド、エンドドラゴン戦、ブロックイベント（1件ごと）、スケジュール済みブロック/流体tick（1件ごと）、カスタムスポナー、エンティティ管理tick、エンティティ1体ごとの処理をそれぞれ握る。エンティティループは `checkDespawn` や乗車解除など `guardEntityTick` の外側も含む。
+- `ServerChunkCacheMixin`: 距離管理更新、`tickChunks`、チャンクマップtick/アンロード、チャンク1つごとのモブスポーンとランダムtickを隔離する。チャンク1つの失敗で他のチャンクのtickが止まらない。
+- `RaidsMixin`: レイド1件ごとの `Raid.tick` を隔離する。
+- `LevelMixin`: 従来どおりエンティティtick本体とブロックエンティティtickを1件ごとに隔離する。
+- 個別スイッチをOFFにしたときは `SwallowLogger.Disabled` を投げ、外側のラッパーや最後の防衛線はそれを握り直さず元の例外を投げ直す。`enabled=false` はすべての握りスイッチを無効にする。
+- `SwallowLogger.record` は `VirtualMachineError`（`StackOverflowError` を除く）を握らず投げ直す。OOMなどの致命的な状態で壊れたJVMを続行させないため。
+
 ### 統計とスロットル
 
-`SwallowLogger` が例外の署名(クラス+スタック上位3フレーム)ごとに回数と初回/最終時刻を記録する。同一署名のログは `logThrottleSeconds`(既定60秒)だけ抑制し、抑制中はDEBUGレベルで出す。`CrashKeeperConfig` が未ロードの段階でも既定値で動作するよう、config参照は防御付き(`bool`/`intOf`)にしている。
+`SwallowLogger` が例外の署名(クラス+スタック上位3フレーム)ごとに回数と初回/最終時刻を記録する。同一署名のログは `logThrottleSeconds`(既定60秒)だけ抑制し、抑制中はDEBUGレベルで出す。抑制した回は最終出力時刻を更新しないので、例外が発生し続けてもthrottle秒ごとにWARNが出る。`CrashKeeperConfig` が未ロードの段階でも既定値で動作するよう、config参照は防御付き(`bool`/`intOf`)にしている。
+
+例外の握り潰し以外でクラッシュ・切断を防いだ場面も `SwallowLogger.prevented(key, message, withStack)` で記録する。対象は `isAlliedTo(null)` のnullガード、StorageDrawersのレイキャスト距離clamp、パケット上限緩和で実際にvanilla上限を超えたパケット（展開後サイズの送受信・未登録ペイロード）を通したとき。握り潰しと同じ `logThrottleSeconds` で抑制し、初回とスロットル明けのWARNには `[CrashKeeper]` 付きのメッセージを出す。`isAlliedTo` の修正では呼び出し元スタックも添えて原因MODを特定できるようにし、回数は `preventedTotal()` として `/crashkeeper status` に表示する。
 
 ## ピンポイント修正
 
@@ -64,6 +77,24 @@ issue内のlaxadeRの分析によると、Sableの`level.clip`はサブレベル
 - `crashkeeper.storagedrawers.mixins.json` を別configにして、`neoforge.mods.toml` の `[[mixins]]` で `requiredMods = ["storagedrawers"]` を指定。StorageDrawers導入環境でのみ適用される
 - `required = false` にしている。クラッシュ耐性MODが原因で起動に失敗するのを避けるため(ターゲット変更時は警告ログが出る)
 - pythongirl325の修正(座標変換)はSableCompanion依存が要るため採用していない
+
+### Sable #384（`updateChunkStatus` の ConcurrentModificationException）
+
+`PersistentEntitySectionManager.updateChunkStatus` は、セクションの可視状態が変わったときに `section.getEntities().filter(...).forEach(this::stopTracking)` などでエンティティを走査する。このコールバック（`EntityLeaveLevelEvent` のリスナーやテレポート処理など）が走査対象の `EntitySection` の中身を書き換えると、次の要素で `ConcurrentModificationException` になり、ワールドtick全体が落ちる。Sable #384 のスタックトレースはこの経路。
+
+`PersistentEntitySectionManagerMixin` が `updateChunkStatus(ChunkPos, Visibility)` を `@WrapMethod` で包み、同じ状態遷移を再実装する。各走査の前にエンティティを `toList()` でスナップショットしてからコールバックを呼ぶので、途中でリストが書き換わっても走査は壊れず、残りのエンティティも処理できる。スナップショットとコールバック後のリストを比較し、実際に変更が起きていた（そのままならCMEになっていた）場合だけ `SwallowLogger.prevented` でログを出す。Touhou Little Maid #1126 のCMEもこの経路で防げる。
+
+### Touhou Little Maid #1146（`chunksToUnload` 走査中のSet構造変更）
+
+TLM自身の `PersistentEntitySectionManagerMixin` が `chunksToUnload.forEach` で `LongOpenHashSet` を走査している最中に、`handleChunkPreUnload` から `maid.teleportToOwner(owner)` が呼ばれて `chunksToUnload` が構造変更（rehash）される。fastutilのイテレータは新しいmaskと古い配列の組み合わせで配列外参照を起こしたり、`ConcurrentModificationException` を投げたりする。TLMのMixinコード自体は書き換えられないため、`PersistentEntitySectionManager` のコンストラクタ終了時（`@Inject(method = "<init>", at = @At("RETURN"))`）に `chunksToUnload` を `SafeLongSet` に差し替える。
+
+`SafeLongSet` は `LongSet` を実装し、内部の `LongOpenHashSet` への操作を委譲しつつ、`forEach` / `removeIf` / `iterator` をスナップショット走査にする。各要素の処理前に現在もSetに含まれるかを確認するので、走査中にSetが変更されても壊れず、削除済みの要素は飛ばされる。TLMに限らず同じパターンで `LongOpenHashSet` を走査中に変更するMODにも効く。
+
+### Lithiumクラス解析クラッシュ（TACZ Turrets等）
+
+TACZ Turrets 4.4.x/4.5.0 の `TurretEntity#hasMinigun` は、ラムダの合成メソッドの引数にクライアント専用クラス `com.tacz.guns.client.resource.GunDisplayInstance` を持つ。タレットを設置すると `ServerLevel.addFreshEntity` からLithiumの `ReflectionUtil.hasMethodOverride` が呼ばれ、`Class.getDeclaredMethod` がそのメソッドを解決しようとする。専用サーバーではNeoForgeの `RuntimeDistCleaner` が `RuntimeException: Attempted to load class ... for invalid dist` を投げる。
+
+Lithiumは `NoClassDefFoundError` を捕まえて「解析できないクラス」として安全に諦めるが、`RuntimeException` は別の `catch (Throwable)` に入り `ReportedException: Lithium Class Analysis` として致命的になる。`LithiumReflectionPatchMixin` が `hasMethodOverride` 内の `Class.getDeclaredMethod` 呼び出しを `@WrapOperation` で包み、dist cleaner由来の `RuntimeException` だけを `NoClassDefFoundError` に変換してLithium本来のフォールバック経路に乗せる。変換時は `SwallowLogger.prevented` でクラス名・メソッド名付きのログを出す。Lithium導入時のみ適用され、TACZ Turretsのバージョンには依存しない（4.6.0以降では何も起きない）。
 
 ## パケットサイズ上限の緩和
 

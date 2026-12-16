@@ -41,6 +41,12 @@ public abstract class WorldUtilsMixin {
         if (!SwallowLogger.fixStorageDrawersRay()) {
             return dist;
         }
-        return Math.min(dist, 10.0);
+        if (dist > 10.0) {
+            SwallowLogger.prevented("fix.storagedrawers.ray",
+                    String.format("フリーズを回避しました: StorageDrawersのレイキャスト距離を %.1f から 10.0 に制限", dist),
+                    false);
+            return 10.0;
+        }
+        return dist;
     }
 }

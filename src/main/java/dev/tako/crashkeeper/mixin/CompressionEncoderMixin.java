@@ -1,8 +1,13 @@
 package dev.tako.crashkeeper.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dev.tako.crashkeeper.PacketLimits;
+import dev.tako.crashkeeper.SwallowLogger;
+import io.netty.buffer.ByteBuf;
 import net.minecraft.network.CompressionEncoder;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Constant;
 import org.spongepowered.asm.mixin.injection.ModifyConstant;
 
@@ -23,5 +28,22 @@ public abstract class CompressionEncoderMixin {
     @ModifyConstant(method = "encode", constant = @Constant(intValue = 8388608))
     private int crashkeeper$relaxMaxUncompressed(int original) {
         return PacketLimits.uncompressedLimit(original);
+    }
+
+    /** 実際にvanillaの8MBを超える送信パケットを通したときだけログを出す。 */
+    @WrapOperation(method = "encode",
+            at = @At(value = "INVOKE", target = "Lio/netty/buffer/ByteBuf;readableBytes()I"))
+    private int crashkeeper$logRelaxedUncompressed(ByteBuf buf, Operation<Integer> original) {
+        int size = original.call(buf);
+        if (size > PacketLimits.VANILLA_MAX_UNCOMPRESSED) {
+            int limit = PacketLimits.uncompressedLimit(PacketLimits.VANILLA_MAX_UNCOMPRESSED);
+            if (size <= limit) {
+                SwallowLogger.prevented("relax.packet.uncompressed.send",
+                        "プレイヤーの切断を回避しました: 展開後 " + size + " バイトの送信パケットを上限緩和("
+                                + limit + "バイト、vanillaは" + PacketLimits.VANILLA_MAX_UNCOMPRESSED + "バイト)で許可",
+                        false);
+            }
+        }
+        return size;
     }
 }

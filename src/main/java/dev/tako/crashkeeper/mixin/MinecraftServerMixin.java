@@ -36,7 +36,17 @@ public abstract class MinecraftServerMixin {
         try {
             original.call(server, supplier);
         } catch (Throwable t) {
-            if (t instanceof SwallowLogger.Disabled || !SwallowLogger.isEnabled()) {
+            if (t instanceof SwallowLogger.Disabled d) {
+                Throwable cause = d.getCause();
+                if (cause instanceof Error e) {
+                    throw e;
+                }
+                if (cause instanceof RuntimeException re) {
+                    throw re;
+                }
+                throw d;
+            }
+            if (!SwallowLogger.isEnabled()) {
                 throw t;
             }
             SwallowLogger.record(t, "サーバーtick全体");
@@ -51,6 +61,9 @@ public abstract class MinecraftServerMixin {
         try {
             original.call(level, supplier);
         } catch (Throwable t) {
+            if (t instanceof SwallowLogger.Disabled) {
+                throw t;
+            }
             if (!SwallowLogger.swallowLevelTicks()) {
                 throw new SwallowLogger.Disabled(t);
             }
@@ -66,6 +79,9 @@ public abstract class MinecraftServerMixin {
         try {
             original.call(connection);
         } catch (Throwable t) {
+            if (t instanceof SwallowLogger.Disabled) {
+                throw t;
+            }
             if (!SwallowLogger.swallowConnectionTicks()) {
                 throw new SwallowLogger.Disabled(t);
             }
@@ -81,6 +97,9 @@ public abstract class MinecraftServerMixin {
         try {
             original.call(playerList);
         } catch (Throwable t) {
+            if (t instanceof SwallowLogger.Disabled) {
+                throw t;
+            }
             if (!SwallowLogger.isEnabled()) {
                 throw new SwallowLogger.Disabled(t);
             }

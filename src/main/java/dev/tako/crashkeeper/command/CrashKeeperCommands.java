@@ -27,10 +27,11 @@ public final class CrashKeeperCommands {
 
     private static int status(CommandSourceStack source) {
         long total = SwallowLogger.total();
+        long prevented = SwallowLogger.preventedTotal();
         long ticks = SwallowLogger.processedTicks();
         source.sendSuccess(() -> Component.literal(String.format(
-                "[CrashKeeper] 有効:%s / 処理tick:%d / 握り潰し合計:%d",
-                SwallowLogger.isEnabled() ? "yes" : "no", ticks, total)), false);
+                "[CrashKeeper] 有効:%s / 処理tick:%d / 握り潰し合計:%d / 修正・緩和による回避:%d",
+                SwallowLogger.isEnabled() ? "yes" : "no", ticks, total, prevented)), false);
 
         for (SwallowLogger.SignatureStats s : SwallowLogger.top(5)) {
             String msg = s.lastMessage();

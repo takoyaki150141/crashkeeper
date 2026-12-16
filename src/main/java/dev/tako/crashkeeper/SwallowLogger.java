@@ -47,6 +47,8 @@ public final class SwallowLogger {
     private static final Map<String, String> LAST_MESSAGES = new ConcurrentHashMap<>();
     private static final Map<String, Long> LAST_LOG_MS = new ConcurrentHashMap<>();
     private static final AtomicLong TOTAL = new AtomicLong();
+    private static final AtomicLong PREVENTED = new AtomicLong();
+    private static final Map<String, long[]> PREVENTED_COUNTS = new ConcurrentHashMap<>();
     private static final Deque<String> RECENT = new ArrayDeque<>();
 
     // 安全弁カウンタ（サーバースレッド専用・beginTick()でリセット）
@@ -69,6 +71,10 @@ public final class SwallowLogger {
     public static void record(Throwable thrown, String context) {
         long now = System.currentTimeMillis();
         Throwable cause = unwrap(thrown);
+        // JVMの致命的なエラーは握らず通常どおりクラッシュさせる（スタック溢れだけは回復可能なので握る）
+        if (cause instanceof VirtualMachineError && !(cause instanceof StackOverflowError)) {
+            throw (Error) cause;
+        }
         String signature = signature(cause);
         String message = cause.toString();
 
@@ -90,21 +96,72 @@ public final class SwallowLogger {
             throw new RuntimeException("[CrashKeeper] swallow limit exceeded this tick", thrown);
         }
 
-        // ログ（スロットル付き）
+        // ログ（スロットル付き）。抑制した回は最終出力時刻を更新せず、
+        // throttleSec 経過ごとに再度WARNを出す（その間はDEBUGで全件記録）。
         int throttleSec = intOf(() -> CrashKeeperConfig.LOG_THROTTLE_SECONDS.get(), 60);
-        Long lastLog = LAST_LOG_MS.get(signature);
+        String logKey = "swallow:" + signature;
+        Long lastLog = LAST_LOG_MS.get(logKey);
         boolean first = lastLog == null;
         boolean suppressed = !first && throttleSec > 0 && now - lastLog < throttleSec * 1000L;
-        LAST_LOG_MS.put(signature, now);
 
         if (first) {
-            LOGGER.error("[CrashKeeper] {} の例外を握って続行します（この原因は合計{}回目）", context, stats[0], cause);
+            LAST_LOG_MS.put(logKey, now);
+            LOGGER.error("[CrashKeeper] クラッシュを阻止して続行します: {} の例外を握りました（この原因は合計{}回目）", context, stats[0], cause);
         } else if (suppressed) {
             LOGGER.debug("[CrashKeeper] {} で同種の例外を握り続けています（{}回、{}秒以内の抑制中）",
                     context, stats[0], throttleSec, cause);
         } else {
-            LOGGER.warn("[CrashKeeper] {} の例外を握って続行します（この原因は合計{}回目）", context, stats[0], cause);
+            LAST_LOG_MS.put(logKey, now);
+            LOGGER.warn("[CrashKeeper] クラッシュを阻止して続行します: {} の例外を握りました（この原因は合計{}回目）", context, stats[0], cause);
         }
+    }
+
+    /**
+     * 例外の握り潰し以外（ピンポイント修正・パケット上限緩和）で
+     * クラッシュや切断を回避したことを記録する。
+     *
+     * <p>ログは {@code key} ごとに {@code logThrottleSeconds} で抑制し、抑制中はDEBUGで出す。
+     * 初回とスロットル明けのWARNには、原因MOD特定用の呼び出し元スタックを添えられる。</p>
+     *
+     * @param key       抑制と回数集計の単位
+     * @param message   回避した内容の説明
+     * @param withStack 呼び出し元スタックをログに添えるか
+     */
+    public static void prevented(String key, String message, boolean withStack) {
+        long now = System.currentTimeMillis();
+        long total = PREVENTED.incrementAndGet();
+        long[] stats = PREVENTED_COUNTS.computeIfAbsent(key, k -> new long[]{0, now, now});
+        synchronized (stats) {
+            stats[0]++;
+            stats[2] = now;
+        }
+        pushRecent("[prevented " + total + "] " + message);
+
+        int throttleSec = intOf(() -> CrashKeeperConfig.LOG_THROTTLE_SECONDS.get(), 60);
+        String logKey = "prevented:" + key;
+        Long lastLog = LAST_LOG_MS.get(logKey);
+        boolean suppressed = lastLog != null && throttleSec > 0 && now - lastLog < throttleSec * 1000L;
+
+        if (suppressed) {
+            LOGGER.debug("[CrashKeeper] {}（{}回、{}秒以内の抑制中）", message, stats[0], throttleSec);
+        } else {
+            LAST_LOG_MS.put(logKey, now);
+            if (withStack) {
+                LOGGER.warn("[CrashKeeper] {}（この原因は合計{}回目）", message, stats[0], callerTrace());
+            } else {
+                LOGGER.warn("[CrashKeeper] {}（この原因は合計{}回目）", message, stats[0]);
+            }
+        }
+    }
+
+    /** 呼び出し元（原因MOD）を特定するためのスタック。ログに出すときだけ生成する。 */
+    private static Throwable callerTrace() {
+        return new Throwable("CrashKeeper: 呼び出し元スタック");
+    }
+
+    /** ピンポイント修正・上限緩和で回避した合計回数。 */
+    public static long preventedTotal() {
+        return PREVENTED.get();
     }
 
     public static long total() {
@@ -142,19 +199,19 @@ public final class SwallowLogger {
     }
 
     public static boolean swallowEntityTicks() {
-        return bool(() -> CrashKeeperConfig.SWALLOW_ENTITY_TICKS.get(), true);
+        return isEnabled() && bool(() -> CrashKeeperConfig.SWALLOW_ENTITY_TICKS.get(), true);
     }
 
     public static boolean swallowBlockEntityTicks() {
-        return bool(() -> CrashKeeperConfig.SWALLOW_BLOCK_ENTITY_TICKS.get(), true);
+        return isEnabled() && bool(() -> CrashKeeperConfig.SWALLOW_BLOCK_ENTITY_TICKS.get(), true);
     }
 
     public static boolean swallowLevelTicks() {
-        return bool(() -> CrashKeeperConfig.SWALLOW_LEVEL_TICKS.get(), true);
+        return isEnabled() && bool(() -> CrashKeeperConfig.SWALLOW_LEVEL_TICKS.get(), true);
     }
 
     public static boolean swallowConnectionTicks() {
-        return bool(() -> CrashKeeperConfig.SWALLOW_CONNECTION_TICKS.get(), true);
+        return isEnabled() && bool(() -> CrashKeeperConfig.SWALLOW_CONNECTION_TICKS.get(), true);
     }
 
     public static boolean fixVanillaNpe() {
@@ -163,6 +220,14 @@ public final class SwallowLogger {
 
     public static boolean fixStorageDrawersRay() {
         return bool(() -> CrashKeeperConfig.FIX_STORAGE_DRAWERS_RAY.get(), true);
+    }
+
+    public static boolean fixEntitySectionCme() {
+        return bool(() -> CrashKeeperConfig.FIX_ENTITY_SECTION_CME.get(), true);
+    }
+
+    public static boolean fixLithiumDistCleaner() {
+        return bool(() -> CrashKeeperConfig.FIX_LITHIUM_DIST_CLEANER.get(), true);
     }
 
     // ---- 内部 ----

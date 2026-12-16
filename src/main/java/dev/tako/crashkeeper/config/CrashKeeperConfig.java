@@ -42,6 +42,14 @@ public final class CrashKeeperConfig {
             BUILDER.comment("StorageDrawersのレイキャスト距離を上限にclampする（#1297: Sableのサブレベル上のドロワーでレイが異常に長くなりフリーズする問題。StorageDrawers導入時のみ有効）")
                     .define("fixStorageDrawersRay", true);
 
+    public static final ModConfigSpec.BooleanValue FIX_ENTITY_SECTION_CME =
+            BUILDER.comment("PersistentEntitySectionManager.updateChunkStatus のエンティティ走査をスナップショット化し、走査中のリスト変更による ConcurrentModificationException を防ぐ。chunksToUnload も変更に強い Set に差し替え、TLM #1146 の走査中変更クラッシュも防ぐ（Sable #384 等）")
+                    .define("fixEntitySectionCme", true);
+
+    public static final ModConfigSpec.BooleanValue FIX_LITHIUM_DIST_CLEANER =
+            BUILDER.comment("Lithiumのクラス解析中にNeoForgeのdist cleanerが投げるRuntimeExceptionをNoClassDefFoundErrorに変換し、クライアント専用クラスを参照するMODのエンティティ追加でクラッシュする問題を防ぐ（TACZ Turrets 4.4.x/4.5.0等。Lithium導入時のみ有効）")
+                    .define("fixLithiumDistCleaner", true);
+
     public static final ModConfigSpec.BooleanValue PACKET_SIZE_RELAX =
             BUILDER.comment("パケットサイズ上限を緩和する（falseでvanillaの上限のまま。巨大な同期データによる「DecoderException / Payload may not be larger than」切断を防ぐ）")
                     .define("packetSizeRelax", true);

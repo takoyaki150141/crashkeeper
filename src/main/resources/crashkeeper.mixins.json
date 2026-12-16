@@ -10,7 +10,11 @@
     "AbstractIllagerMixin",
     "CompressionDecoderMixin",
     "CompressionEncoderMixin",
-    "DiscardedPayloadMixin"
+    "DiscardedPayloadMixin",
+    "PersistentEntitySectionManagerMixin",
+    "ServerLevelMixin",
+    "ServerChunkCacheMixin",
+    "RaidsMixin"
   ],
   "injectors": {
     "defaultRequire": 1

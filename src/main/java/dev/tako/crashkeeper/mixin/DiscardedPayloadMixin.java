@@ -3,6 +3,7 @@ package dev.tako.crashkeeper.mixin;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import dev.tako.crashkeeper.PacketLimits;
+import dev.tako.crashkeeper.SwallowLogger;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.DiscardedPayload;
@@ -28,6 +29,23 @@ public abstract class DiscardedPayloadMixin {
     @WrapMethod(method = "codec")
     private static <T extends FriendlyByteBuf> StreamCodec<T, DiscardedPayload> crashkeeper$relaxFallbackLimit(
             ResourceLocation id, int maxSize, Operation<StreamCodec<T, DiscardedPayload>> original) {
-        return original.call(id, PacketLimits.payloadLimit(maxSize));
+        int limit = PacketLimits.payloadLimit(maxSize);
+        StreamCodec<T, DiscardedPayload> relaxed = original.call(id, limit);
+        if (limit <= maxSize) {
+            return relaxed;
+        }
+        // 上限を緩和した方向で実際にデコードされたとき、vanilla上限を超えていればログに残す。
+        return StreamCodec.of(
+                (buf, payload) -> relaxed.encode(buf, payload),
+                buf -> {
+                    int size = buf.readableBytes();
+                    if (size > maxSize && size <= limit) {
+                        SwallowLogger.prevented("relax.payload",
+                                "プレイヤーの切断を回避しました: 未登録ペイロード " + id + " の " + size
+                                        + " バイトを上限緩和(" + limit + "バイト、vanillaは" + maxSize + "バイト)で許可",
+                                false);
+                    }
+                    return relaxed.decode(buf);
+                });
     }
 }

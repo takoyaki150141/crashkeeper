@@ -1,6 +1,7 @@
 package dev.tako.crashkeeper.mixin;
 
 import dev.tako.crashkeeper.SwallowLogger;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -25,6 +26,16 @@ public abstract class EntityMixin {
             at = @At("HEAD"), cancellable = true)
     private void crashkeeper$nullSafeAlliedTo(Entity other, CallbackInfoReturnable<Boolean> cir) {
         if (other == null && SwallowLogger.fixVanillaNpe()) {
+            Entity self = (Entity) (Object) this;
+            String desc;
+            try {
+                desc = BuiltInRegistries.ENTITY_TYPE.getKey(self.getType()).toString();
+            } catch (Throwable t) {
+                desc = self.getClass().getName();
+            }
+            SwallowLogger.prevented("fix.isAlliedTo.null",
+                    "クラッシュを回避しました: Entity#isAlliedTo(null) の NPE を null→false 扱いで防止 (" + desc + ")",
+                    true);
             cir.setReturnValue(false);
         }
     }
